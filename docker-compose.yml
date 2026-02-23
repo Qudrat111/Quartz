@@ -1,0 +1,37 @@
+version: "3.9"
+
+# Enterprise Task Orchestrator – local development stack
+# Runs PostgreSQL 16 as the Quartz JDBC job store backend.
+#
+# Usage:
+#   docker-compose up -d        # start in background
+#   docker-compose down -v      # stop and remove volumes
+#   docker-compose logs -f db   # tail DB logs
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: quartz_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: quartz_db
+      POSTGRES_USER: quartz_user
+      POSTGRES_PASSWORD: quartz_pass
+    ports:
+      # Host port 5432 → container port 5432.
+      # The application.yml datasource URL points here.
+      - "5432:5432"
+    volumes:
+      # Named volume ensures data persists across container restarts.
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quartz_user -d quartz_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  # postgres_data: Docker-managed named volume.
+  # Delete with `docker volume rm quartz_postgres_data` to start fresh.
+  postgres_data:
+    driver: local

@@ -1,0 +1,38 @@
+# Test configuration – overrides application.yml for unit/integration tests.
+# No database, no mail, in-memory Quartz scheduler.
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+  flyway:
+    enabled: false
+
+  quartz:
+    job-store-type: memory
+    wait-for-jobs-to-complete-on-shutdown: false
+    # Override ALL jobStore properties from application.yml so no JDBC config leaks
+    # into the RAMJobStore which does not have those setters.
+    properties:
+      org:
+        quartz:
+          scheduler:
+            instanceName: TestScheduler
+            instanceId: TEST
+          threadPool:
+            class: org.quartz.simpl.SimpleThreadPool
+            threadCount: 2
+            threadPriority: 5
+          jobStore:
+            class: org.quartz.simpl.RAMJobStore
+            misfireThreshold: 60000
+
+  mail:
+    host: ''
