@@ -1,0 +1,173 @@
+spring:
+  application:
+    name: enterprise-task-orchestrator
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # DataSource – HikariCP connection pool to PostgreSQL
+  # Quartz's JDBC job store uses this same datasource unless you configure a
+  # separate one.  HikariCP is Spring Boot's default connection pool.
+  # ─────────────────────────────────────────────────────────────────────────────
+  datasource:
+    url: jdbc:postgresql://localhost:5432/quartz_db
+    username: quartz_user
+    password: quartz_pass
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      # maximum-pool-size: total connections Hikari will open to the DB.
+      # Quartz thread pool (15) + app threads need headroom, so 20 is safe.
+      maximum-pool-size: 20
+      # minimum-idle: connections kept alive even with no load.
+      # Prevents the "cold start" latency when a burst of jobs fires.
+      minimum-idle: 5
+      # connection-timeout: how long a thread waits for a connection before
+      # throwing an exception (ms).
+      connection-timeout: 30000
+      # idle-timeout: how long idle connections are kept open (ms).
+      idle-timeout: 600000
+      # max-lifetime: maximum lifetime of a connection (ms). Must be less than
+      # the DB-side timeout (PostgreSQL default is 10 min = 600000 ms).
+      max-lifetime: 1800000
+      pool-name: QuartzHikariPool
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # JPA / Hibernate
+  # We use JdbcTemplate for audit writes and Spring Data JPA elsewhere.
+  # ─────────────────────────────────────────────────────────────────────────────
+  jpa:
+    hibernate:
+      # ddl-auto: none – Flyway owns the schema; Hibernate must NOT touch it.
+      ddl-auto: none
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Flyway – database migration
+  # Flyway applies versioned SQL scripts from db/migration in order (V1__, V2__…).
+  # It stores migration state in the "flyway_schema_history" table.
+  # ─────────────────────────────────────────────────────────────────────────────
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # baseline-on-migrate: if the schema already has tables (e.g., dev DB with
+    # manual changes), Flyway will baseline rather than fail.
+    baseline-on-migrate: true
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Quartz Scheduler – the heart of this project
+  # Spring Boot auto-configures SchedulerFactoryBean using these properties.
+  # ─────────────────────────────────────────────────────────────────────────────
+  quartz:
+    # job-store-type: jdbc – persist all job/trigger state to PostgreSQL.
+    # "memory" would lose everything on restart; "jdbc" is production-grade.
+    job-store-type: jdbc
+    # jdbc.initialize-schema: never – Flyway already created the QRTZ_ tables.
+    jdbc:
+      initialize-schema: never
+    # wait-for-jobs-to-complete-on-shutdown: true – graceful shutdown.
+    # Quartz will wait for executing jobs to finish before the JVM exits.
+    # Without this, a job could be interrupted mid-execution on deployment.
+    wait-for-jobs-to-complete-on-shutdown: true
+    # overwrite-existing-jobs: false – do NOT overwrite job definitions already
+    # stored in the DB on startup.  Avoids accidental JobDataMap resets.
+    overwrite-existing-jobs: false
+    properties:
+      org:
+        quartz:
+          # ── Scheduler identity ──────────────────────────────────────────────
+          scheduler:
+            # instanceName: logical cluster name – all nodes in a cluster MUST
+            # use the same name so they recognise each other in QRTZ_SCHEDULER_STATE.
+            instanceName: EnterpriseOrchestrator
+            # instanceId: AUTO – Quartz generates a unique ID per node
+            # (hostname + timestamp).  Required for clustering so each node is
+            # distinct in the QRTZ_FIRED_TRIGGERS table.
+            instanceId: AUTO
+
+          # ── Thread pool ──────────────────────────────────────────────────────
+          threadPool:
+            class: org.quartz.simpl.SimpleThreadPool
+            # threadCount: number of worker threads = max parallel jobs.
+            # Size according to job execution time and CPU cores.
+            threadCount: 15
+            threadPriority: 5
+            # threadsInheritContextClassLoaderOfInitializingThread: ensures
+            # worker threads share the same classloader as the main thread,
+            # which is critical in app-server environments.
+            threadsInheritContextClassLoaderOfInitializingThread: true
+
+          # ── Job Store ────────────────────────────────────────────────────────
+          jobStore:
+            # JobStoreTX: Quartz manages its own JDBC transactions.
+            # Use JobStoreCMT instead when deploying in a full JTA container.
+            class: org.quartz.impl.jdbcjobstore.JobStoreTX
+            # driverDelegateClass: PostgreSQL-specific SQL dialect.
+            # Handles PostgreSQL's BYTEA type for serialised job data blobs.
+            driverDelegateClass: org.quartz.impl.jdbcjobstore.PostgreSQLDelegate
+            # tablePrefix: prefix for all Quartz tables (default QRTZ_).
+            # Must match the prefix used in V1__quartz_tables.sql.
+            tablePrefix: QRTZ_
+            # isClustered: true – enables cluster mode.
+            # Each node checks in via QRTZ_SCHEDULER_STATE; if a node dies,
+            # another node detects its absence and recovers its RECOVERING jobs.
+            isClustered: true
+            # clusterCheckinInterval: how often (ms) this node updates its
+            # LAST_CHECKIN_TIME in QRTZ_SCHEDULER_STATE.  Also determines how
+            # quickly a dead node is detected (2.5 × interval is typical).
+            clusterCheckinInterval: 20000
+            # misfireThreshold: how many ms past the scheduled fire time a
+            # trigger is considered "misfired".  60 000 ms = 1 minute grace period.
+            # Misfire handling policies are defined per trigger.
+            misfireThreshold: 60000
+            # acquireTriggersWithinLock: true – use DB-level locking when
+            # acquiring triggers.  Required for safety in a clustered environment
+            # to prevent two nodes from firing the same trigger simultaneously.
+            acquireTriggersWithinLock: true
+            # dataSource: name of the datasource Quartz uses internally.
+            # "springTxDataSource.<schedulerName>" is injected by Spring Boot.
+            useProperties: false
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Mail – used by EmailNotificationJob
+  # ─────────────────────────────────────────────────────────────────────────────
+  mail:
+    host: smtp.example.com
+    port: 587
+    username: noreply@example.com
+    password: changeme
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Actuator – operational endpoints
+# /actuator/health    – liveness/readiness probes for Kubernetes
+# /actuator/prometheus – Prometheus metrics scrape endpoint
+# /actuator/metrics   – Spring-native metrics JSON
+# ─────────────────────────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Logging
+# ─────────────────────────────────────────────────────────────────────────────
+logging:
+  level:
+    com.example.orchestrator: DEBUG
+    org.quartz: INFO
+    org.springframework.scheduling: INFO
